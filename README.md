@@ -80,6 +80,12 @@ After that: pick a place, tap **Set for all apps**. The first time, the app down
 
 Tap **Stop** (or restart the phone) to return to the real location.
 
+Wi-Fi and mobile data:
+
+- The app has no Wi-Fi requirement of its own. The connection goes from the phone to the phone through LocalDevVPN, and searching places and downloading the developer tools work on mobile data.
+- iOS itself is reported (by the StikDebug maintainers and guides) not to accept the developer connection while mobile data is the phone's active network. It is accepted on Wi-Fi or in Airplane Mode. The app cannot change this; when a connection fails on mobile data only, it says so and suggests Wi-Fi or Airplane Mode.
+- Loading the developer tools after a restart needs both the connection and the internet, so that one step needs Wi-Fi.
+
 Limits:
 
 - A phone that has never been paired over a cable cannot be set up. iOS only accepts the developer service from a paired device.

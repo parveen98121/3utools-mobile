@@ -39,7 +39,7 @@ enum GPSSimulationError: LocalizedError {
         case .wrongFile(let detail):
             return "That file cannot be used. \(detail)"
         case .tunnel(let detail):
-            return "Could not connect to the phone's developer service. Check that LocalDevVPN is connected, the phone is on Wi-Fi, and the pairing file was made after your last passcode change or iOS update. (\(detail))"
+            return "Could not connect to the phone's developer service. Check that LocalDevVPN is connected, the phone is on Wi-Fi or in Airplane Mode (not on mobile data only), and the pairing file was made after your last passcode change or iOS update. (\(detail))"
         case .developerServices(let detail):
             return "Connected, but Apple's developer tools could not be loaded on the phone. Check that the phone has internet and that Developer Mode is on (Settings > Privacy & Security > Developer Mode), then try again. (\(detail))"
         case .locationService(let detail):
@@ -137,6 +137,53 @@ enum PairingFileStore {
         values.isExcludedFromBackup = true
         var target = url
         try? target.setResourceValues(values)
+    }
+}
+
+/// Which network the phone is on, as far as the developer connection is concerned.
+///
+/// The connection itself never leaves the phone (it goes through the loopback VPN), so the app
+/// has no Wi-Fi requirement of its own. The limit is in iOS: its developer service is reported
+/// not to accept connections while mobile data is the phone's active network.
+enum GPSNetworkState: Equatable {
+    case wifi
+    case mobileDataOnly
+    case noNetwork
+
+    static func from(wifiAddress: String?, cellularAddress: String?) -> GPSNetworkState {
+        if wifiAddress != nil { return .wifi }
+        if cellularAddress != nil { return .mobileDataOnly }
+        return .noNetwork
+    }
+
+    static var current: GPSNetworkState {
+        from(wifiAddress: NetworkTools.wifiAddress(), cellularAddress: NetworkTools.cellularAddress())
+    }
+
+    var title: String {
+        switch self {
+        case .wifi: return "On Wi-Fi"
+        case .mobileDataOnly: return "On mobile data only"
+        case .noNetwork: return "No network (Airplane Mode or offline)"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .wifi:
+            return "The connection to the phone's developer service works on Wi-Fi."
+        case .mobileDataOnly:
+            return "iOS is reported not to accept the developer connection while mobile data is the active network. This is a limit in iOS, not a setting in this app. If connecting fails: join any Wi-Fi, or turn on Airplane Mode (Wi-Fi can stay off) and try again."
+        case .noNetwork:
+            return "The connection stays inside the phone, so it can work with no network. Only downloading the developer tools, and loading them after a restart, needs the internet."
+        }
+    }
+
+    /// Extra advice for a failed connection, or nil when the network is not the likely cause.
+    var connectionAdvice: String? {
+        self == .mobileDataOnly
+            ? "The phone is on mobile data only, and iOS is reported not to accept this connection over mobile data. Join any Wi-Fi, or turn on Airplane Mode (Wi-Fi can stay off) with LocalDevVPN connected, then try again."
+            : nil
     }
 }
 

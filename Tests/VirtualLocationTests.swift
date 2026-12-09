@@ -142,3 +142,22 @@ final class DeveloperImageStoreTests: XCTestCase {
         XCTAssertNotEqual(DeveloperImageStore.folder(cryptex: true), DeveloperImageStore.folder(cryptex: false))
     }
 }
+
+final class GPSNetworkStateTests: XCTestCase {
+    func testWiFiWinsWhenBothAreUp() {
+        XCTAssertEqual(GPSNetworkState.from(wifiAddress: "192.168.1.5", cellularAddress: "10.20.30.40"), .wifi)
+        XCTAssertEqual(GPSNetworkState.from(wifiAddress: "192.168.1.5", cellularAddress: nil), .wifi)
+    }
+
+    func testMobileDataOnlyIsRecognised() {
+        let state = GPSNetworkState.from(wifiAddress: nil, cellularAddress: "10.20.30.40")
+        XCTAssertEqual(state, .mobileDataOnly)
+        XCTAssertNotNil(state.connectionAdvice)
+    }
+
+    func testOnlyMobileDataGetsConnectionAdvice() {
+        XCTAssertEqual(GPSNetworkState.from(wifiAddress: nil, cellularAddress: nil), .noNetwork)
+        XCTAssertNil(GPSNetworkState.noNetwork.connectionAdvice)
+        XCTAssertNil(GPSNetworkState.wifi.connectionAdvice)
+    }
+}

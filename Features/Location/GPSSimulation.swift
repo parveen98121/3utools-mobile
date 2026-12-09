@@ -19,6 +19,7 @@ final class GPSSimulationViewModel {
     private(set) var hasPairingFile = PairingFileStore.exists
     private(set) var pairingDate = PairingFileStore.importedDate
     private(set) var vpnConnected = false
+    private(set) var network = GPSNetworkState.current
     private(set) var toolsDownloaded = DeveloperImageStore.isDownloaded
     /// What the connection is doing right now, shown while `state` is `.connecting`.
     private(set) var progress = ""
@@ -54,6 +55,7 @@ final class GPSSimulationViewModel {
         hasPairingFile = PairingFileStore.exists
         pairingDate = PairingFileStore.importedDate
         toolsDownloaded = DeveloperImageStore.isDownloaded
+        network = GPSNetworkState.current
         vpnConnected = NetworkTools.localAddresses().values.contains { $0.hasPrefix("10.7.0.") }
     }
 
@@ -96,7 +98,12 @@ final class GPSSimulationViewModel {
             BackgroundKeepAlive.shared.start()
             startResending(latitude: latitude, longitude: longitude)
         } catch {
-            state = .failed(error.localizedDescription)
+            // A refused connection on mobile data gets the specific reason, not the general checklist.
+            if case GPSSimulationError.tunnel(let detail) = error, let advice = GPSNetworkState.current.connectionAdvice {
+                state = .failed("\(advice) (\(detail))")
+            } else {
+                state = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -164,6 +171,14 @@ struct GPSSetupView: View {
                             UIApplication.shared.open(url)
                         }
                     }
+                }
+
+                Section {
+                    statusRow(model.network.title, ok: model.network != .mobileDataOnly, detail: model.network.detail)
+                } header: {
+                    Text("Network")
+                } footer: {
+                    Text("This app does not need Wi-Fi itself: the connection goes from the phone to the phone. Mobile data is fine for searching places and for downloading the developer tools.")
                 }
 
                 Section {
