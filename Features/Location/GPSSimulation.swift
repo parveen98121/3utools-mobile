@@ -20,7 +20,7 @@ final class GPSSimulationViewModel {
     private(set) var pairingDate = PairingFileStore.importedDate
     private(set) var vpnConnected = false
     private(set) var network = GPSNetworkState.current
-    private(set) var connectionReport: String?
+    private(set) var connectionReport: GPSTestReport?
     private(set) var isTestingConnection = false
     private(set) var toolsDownloaded = DeveloperImageStore.isDownloaded
     /// What the connection is doing right now, shown while `state` is `.connecting`.
@@ -191,7 +191,7 @@ struct GPSSetupView: View {
                         Task { await model.runConnectionTest() }
                     } label: {
                         HStack {
-                            Text(model.isTestingConnection ? "Testing… (up to 30 seconds)" : "Run connection test")
+                            Text(model.isTestingConnection ? "Testing… (up to a minute)" : "Run connection test")
                             if model.isTestingConnection {
                                 Spacer()
                                 ProgressView()
@@ -200,10 +200,26 @@ struct GPSSetupView: View {
                     }
                     .disabled(model.isTestingConnection)
                     if let report = model.connectionReport {
-                        Text(report)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                        Button("Copy test result") { UIPasteboard.general.string = report }
+                        ForEach(report.steps) { step in
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: step.passed == true ? "checkmark.circle.fill"
+                                      : (step.passed == false ? "xmark.circle.fill" : "minus.circle"))
+                                    .foregroundStyle(step.passed == true ? Theme.passed
+                                                     : (step.passed == false ? Color.red : Color.secondary))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(step.title).font(.footnote.weight(.semibold))
+                                    Text(step.detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Result").font(.footnote.weight(.semibold))
+                            Text(report.conclusion).font(.caption).textSelection(.enabled)
+                        }
+                        Button("Copy test result") { UIPasteboard.general.string = report.text }
                     }
                 } header: {
                     Text("Network")

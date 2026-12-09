@@ -202,13 +202,38 @@ final class RemotePairingPortTests: XCTestCase {
     }
 
     func testConclusionNamesTheStepThatFails() {
-        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: false, openPorts: [], lockdown: .refused, network: .wifi)
-            .contains("LocalDevVPN is not connected"))
-        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: true, openPorts: [49152], lockdown: .refused, network: .mobileDataOnly)
-            .contains("answers on this network"))
-        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: true, openPorts: [], lockdown: .timedOut, network: .mobileDataOnly)
-            .contains("not passing traffic"))
-        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: true, openPorts: [], lockdown: .refused, network: .mobileDataOnly)
-            .contains("switched the service off"))
+        func conclusion(vpn: Bool = true, viaVPN: PortProbe.Result = .refused, direct: PortProbe.Result? = nil,
+                        lockdown: PortProbe.Result = .refused, secure: Bool? = nil) -> String {
+            GPSConnectionTest.conclusion(vpnConnected: vpn, port: 57043, viaVPN: viaVPN, direct: direct, lockdown: lockdown,
+                                         secureWorked: secure, secureDetail: "bad key", network: .mobileDataOnly)
+        }
+        XCTAssertTrue(conclusion(viaVPN: .open, secure: true).contains("connection works"))
+        XCTAssertTrue(conclusion(vpn: false).contains("LocalDevVPN is not connected"))
+        XCTAssertTrue(conclusion(viaVPN: .open, secure: false).contains("pairing file"))
+        XCTAssertTrue(conclusion(direct: .open, secure: false).contains("bad key"))
+        // The VPN loop works but the announced service does not accept the connection: an iOS limit.
+        XCTAssertTrue(conclusion(lockdown: .open).contains("inside iOS"))
+        // Nothing comes back at all: the stop is in the VPN, not in iOS.
+        XCTAssertTrue(conclusion(viaVPN: .timedOut, lockdown: .timedOut).contains("inside the VPN's loop"))
+        XCTAssertTrue(conclusion().contains("refuses it on every port"))
+    }
+
+    func testVPNRouteComesFirstAndTheAnnouncedAddressIsAFallback() {
+        let direct = Data([16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+        let announcement = RemotePairingAnnouncement(port: 57043, host: "127.0.0.1", interfaces: ["lo0"], address: direct)
+        let list = RemotePairingPort.destinations(announcement: announcement, saved: nil) { $0 == direct ? .open : .refused }
+        XCTAssertEqual(list.map(\.viaVPN), [true, false])
+        XCTAssertEqual(list.map(\.port), [57043, 57043])
+
+        let closed = RemotePairingPort.destinations(announcement: announcement, saved: nil) { _ in .refused }
+        XCTAssertEqual(closed.map(\.viaVPN), [true])
+    }
+
+    func testReportTextMarksEachStep() {
+        let report = GPSTestReport(steps: [GPSTestStep(title: "A", passed: true, detail: "ok"),
+                                           GPSTestStep(title: "B", passed: false, detail: "refused"),
+                                           GPSTestStep(title: "C", passed: nil, detail: "skipped")],
+                                   conclusion: "done")
+        XCTAssertEqual(report.text, "[PASS] A: ok\n[FAIL] B: refused\n[INFO] C: skipped\n\nResult: done")
     }
 }
