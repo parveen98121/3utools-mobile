@@ -54,7 +54,7 @@ final class GPSSimulationViewModel {
         hasPairingFile = PairingFileStore.exists
         pairingDate = PairingFileStore.importedDate
         toolsDownloaded = DeveloperImageStore.isDownloaded
-        vpnConnected =NetworkTools.localAddresses().values.contains { $0.hasPrefix("10.7.0.") }
+        vpnConnected = NetworkTools.localAddresses().values.contains { $0.hasPrefix("10.7.0.") }
     }
 
     func importPairingFile(from url: URL) {
