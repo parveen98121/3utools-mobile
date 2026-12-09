@@ -20,6 +20,8 @@ final class GPSSimulationViewModel {
     private(set) var pairingDate = PairingFileStore.importedDate
     private(set) var vpnConnected = false
     private(set) var network = GPSNetworkState.current
+    private(set) var connectionReport: String?
+    private(set) var isTestingConnection = false
     private(set) var toolsDownloaded = DeveloperImageStore.isDownloaded
     /// What the connection is doing right now, shown while `state` is `.connecting`.
     private(set) var progress = ""
@@ -57,6 +59,16 @@ final class GPSSimulationViewModel {
         toolsDownloaded = DeveloperImageStore.isDownloaded
         network = GPSNetworkState.current
         vpnConnected = NetworkTools.localAddresses().values.contains { $0.hasPrefix("10.7.0.") }
+    }
+
+    /// Checks each step of the connection to the phone's service and keeps the findings as text.
+    func runConnectionTest() async {
+        guard !isTestingConnection else { return }
+        isTestingConnection = true
+        refreshStatus()
+        let report = await Task.detached(priority: .userInitiated) { GPSConnectionTest.run() }.value
+        connectionReport = report
+        isTestingConnection = false
     }
 
     func importPairingFile(from url: URL) {
@@ -175,6 +187,24 @@ struct GPSSetupView: View {
 
                 Section {
                     statusRow(model.network.title, ok: model.network != .mobileDataOnly, detail: model.network.detail)
+                    Button {
+                        Task { await model.runConnectionTest() }
+                    } label: {
+                        HStack {
+                            Text(model.isTestingConnection ? "Testing… (up to 30 seconds)" : "Run connection test")
+                            if model.isTestingConnection {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(model.isTestingConnection)
+                    if let report = model.connectionReport {
+                        Text(report)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                        Button("Copy test result") { UIPasteboard.general.string = report }
+                    }
                 } header: {
                     Text("Network")
                 } footer: {

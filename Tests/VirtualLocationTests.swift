@@ -161,3 +161,54 @@ final class GPSNetworkStateTests: XCTestCase {
         XCTAssertNil(GPSNetworkState.wifi.connectionAdvice)
     }
 }
+
+final class RemotePairingPortTests: XCTestCase {
+    func testAnnouncedPortIsTriedFirst() {
+        let list = RemotePairingPort.candidates(discovered: 50123, saved: 49200) { $0 == 49200 ? .open : .refused }
+        XCTAssertEqual(list.map(\.port), [50123, 49200])
+    }
+
+    func testSavedPortIsUsedWhenNothingIsAnnounced() {
+        // This is the mobile data case: Bonjour finds nothing, but the service is still on last time's port.
+        let list = RemotePairingPort.candidates(discovered: nil, saved: 50123) { $0 == 50123 ? .open : .refused }
+        XCTAssertEqual(list.map(\.port), [50123])
+    }
+
+    func testServiceIsFoundByLookingWhenNothingIsKnown() {
+        let list = RemotePairingPort.candidates(discovered: nil, saved: nil) { $0 == 49170 ? .open : .refused }
+        XCTAssertEqual(list.map(\.port), [49170])
+    }
+
+    func testFallsBackToAGuessWhenNothingAnswers() {
+        let list = RemotePairingPort.candidates(discovered: nil, saved: nil) { _ in .refused }
+        XCTAssertEqual(list.map(\.port), [RemotePairingPort.usual])
+    }
+
+    func testScanStopsWhenThePhoneStopsAnswering() {
+        var asked = 0
+        let open = RemotePairingPort.scan { _ in
+            asked += 1
+            return .timedOut
+        }
+        XCTAssertTrue(open.isEmpty)
+        XCTAssertEqual(asked, 3)
+    }
+
+    func testProbeResultsAreClassified() {
+        XCTAssertEqual(PortProbe.classify(0), .open)
+        XCTAssertEqual(PortProbe.classify(ECONNREFUSED), .refused)
+        XCTAssertEqual(PortProbe.classify(ETIMEDOUT), .timedOut)
+        XCTAssertEqual(PortProbe.classify(ENETUNREACH), .failed(ENETUNREACH))
+    }
+
+    func testConclusionNamesTheStepThatFails() {
+        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: false, openPorts: [], lockdown: .refused, network: .wifi)
+            .contains("LocalDevVPN is not connected"))
+        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: true, openPorts: [49152], lockdown: .refused, network: .mobileDataOnly)
+            .contains("answers on this network"))
+        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: true, openPorts: [], lockdown: .timedOut, network: .mobileDataOnly)
+            .contains("not passing traffic"))
+        XCTAssertTrue(GPSConnectionTest.conclusion(vpnConnected: true, openPorts: [], lockdown: .refused, network: .mobileDataOnly)
+            .contains("switched the service off"))
+    }
+}

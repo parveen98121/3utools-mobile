@@ -173,7 +173,7 @@ enum GPSNetworkState: Equatable {
         case .wifi:
             return "The connection to the phone's developer service works on Wi-Fi."
         case .mobileDataOnly:
-            return "iOS is reported not to accept the developer connection while mobile data is the active network. This is a limit in iOS, not a setting in this app. If connecting fails: join any Wi-Fi, or turn on Airplane Mode (Wi-Fi can stay off) and try again."
+            return "The app does not need Wi-Fi and looks for the phone's service directly. iOS may still switch that service off on mobile data; “Run connection test” below shows whether it has."
         case .noNetwork:
             return "The connection stays inside the phone, so it can work with no network. Only downloading the developer tools, and loading them after a restart, needs the internet."
         }
@@ -182,7 +182,7 @@ enum GPSNetworkState: Equatable {
     /// Extra advice for a failed connection, or nil when the network is not the likely cause.
     var connectionAdvice: String? {
         self == .mobileDataOnly
-            ? "The phone is on mobile data only, and iOS is reported not to accept this connection over mobile data. Join any Wi-Fi, or turn on Airplane Mode (Wi-Fi can stay off) with LocalDevVPN connected, then try again."
+            ? "The connection failed while the phone is on mobile data only. Open the antenna button and tap “Run connection test” to see exactly where it stops. If the test says iOS has switched the service off on mobile data, only Wi-Fi or Airplane Mode will work."
             : nil
     }
 }
@@ -292,9 +292,197 @@ enum DeveloperImageStore {
     }
 }
 
+/// Tries a plain TCP connection, to learn whether anything is listening on a port.
+enum PortProbe {
+    enum Result: Equatable {
+        case open
+        case refused
+        case timedOut
+        case failed(Int32)
+
+        var text: String {
+            switch self {
+            case .open: return "open"
+            case .refused: return "refused (nothing is listening)"
+            case .timedOut: return "no answer"
+            case .failed(let code): return "failed (\(String(cString: strerror(code))), errno \(code))"
+            }
+        }
+    }
+
+    static func classify(_ code: Int32) -> Result {
+        switch code {
+        case 0: return .open
+        case ECONNREFUSED: return .refused
+        case ETIMEDOUT: return .timedOut
+        default: return .failed(code)
+        }
+    }
+
+    /// Blocks for at most `milliseconds`. Call it off the main thread.
+    static func connect(host: String, port: UInt16, milliseconds: Int32 = 400) -> Result {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return .failed(errno) }
+        defer { close(descriptor) }
+        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL, 0) | O_NONBLOCK)
+
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        guard host.withCString({ inet_pton(AF_INET, $0, &address.sin_addr) }) == 1 else { return .failed(EINVAL) }
+
+        let started = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if started == 0 { return .open }
+        let startError = errno
+        guard startError == EINPROGRESS else { return classify(startError) }
+
+        var waiting = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        let ready = poll(&waiting, 1, milliseconds)
+        if ready == 0 { return .timedOut }
+        if ready < 0 { return .failed(errno) }
+
+        var outcome: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &outcome, &length) == 0 else { return .failed(errno) }
+        return classify(outcome)
+    }
+}
+
+/// Decides which port to try for the phone's Remote Pairing service.
+///
+/// The port changes when the phone restarts. Bonjour announces it, but Bonjour is a local-network
+/// lookup that finds nothing when the phone is on mobile data only. So the app does not depend on
+/// it: it also remembers the port that worked last time and looks for the service directly.
+enum RemotePairingPort {
+    static let usual: UInt16 = 49152
+    static let scanRange: ClosedRange<UInt16> = 49152...49407
+    private static let savedKey = "remote-pairing-port"
+
+    struct Candidate: Equatable {
+        var port: UInt16
+        var source: String
+    }
+
+    static var saved: UInt16? {
+        let value = UserDefaults.standard.integer(forKey: savedKey)
+        return (1...65535).contains(value) ? UInt16(value) : nil
+    }
+
+    static func save(_ port: UInt16) {
+        UserDefaults.standard.set(Int(port), forKey: savedKey)
+    }
+
+    /// Ports that accept a connection in the range the service normally uses.
+    /// Gives up early when the phone stops answering, so a dead tunnel does not take minutes.
+    static func scan(limit: Int = 4, probe: (UInt16) -> PortProbe.Result) -> [UInt16] {
+        var open: [UInt16] = []
+        var unanswered = 0
+        for port in scanRange {
+            switch probe(port) {
+            case .open:
+                open.append(port)
+                unanswered = 0
+                if open.count >= limit { return open }
+            case .timedOut:
+                unanswered += 1
+                if unanswered >= 3 { return open }
+            default:
+                unanswered = 0
+            }
+        }
+        return open
+    }
+
+    /// The ports to try, best first. Never empty.
+    static func candidates(discovered: UInt16?, saved: UInt16?, probe: (UInt16) -> PortProbe.Result) -> [Candidate] {
+        var result: [Candidate] = []
+        func add(_ port: UInt16, _ source: String) {
+            if !result.contains(where: { $0.port == port }) {
+                result.append(Candidate(port: port, source: source))
+            }
+        }
+
+        if let discovered { add(discovered, "announced by the phone") }
+        if let saved, saved != discovered, probe(saved) == .open { add(saved, "the port that worked last time") }
+        if result.isEmpty {
+            for port in scan(probe: probe) { add(port, "found by looking for the service") }
+        }
+        if result.isEmpty { add(saved ?? usual, "a guess, because nothing answered") }
+        return result
+    }
+
+    static func candidates() -> [Candidate] {
+        candidates(discovered: RemotePairingPortFinder.discover(), saved: saved) {
+            PortProbe.connect(host: GPSSimulatorEngine.deviceAddress, port: $0)
+        }
+    }
+}
+
+/// Collects facts about the connection to the phone's developer service, for finding out
+/// why it fails on a particular network. It changes nothing.
+enum GPSConnectionTest {
+    /// Blocks for several seconds. Call it off the main thread.
+    static func run() -> String {
+        var lines: [String] = []
+        let host = GPSSimulatorEngine.deviceAddress
+        let addresses = NetworkTools.localAddresses()
+        let network = GPSNetworkState.from(wifiAddress: addresses["en0"], cellularAddress: addresses["pdp_ip0"])
+        let vpn = addresses.first { $0.value.hasPrefix("10.7.0.") }
+
+        lines.append("Network: \(network.title)")
+        lines.append("Interfaces: " + addresses.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+        lines.append("LocalDevVPN: " + (vpn.map { "connected (\($0.key) \($0.value))" } ?? "NOT connected"))
+
+        let discovered = RemotePairingPortFinder.discover()
+        lines.append("Announced port (Bonjour): " + (discovered.map { String($0) } ?? "none found in 5 s"))
+        lines.append("Saved port: " + (RemotePairingPort.saved.map { String($0) } ?? "none"))
+
+        var open: [UInt16] = []
+        var known: [UInt16] = []
+        for port in [discovered, RemotePairingPort.saved, RemotePairingPort.usual] {
+            if let port, !known.contains(port) { known.append(port) }
+        }
+        for port in known {
+            let result = PortProbe.connect(host: host, port: port)
+            if result == .open { open.append(port) }
+            lines.append("TCP \(host):\(port): \(result.text)")
+        }
+        let scanned = RemotePairingPort.scan { PortProbe.connect(host: host, port: $0) }
+        lines.append("Scan \(RemotePairingPort.scanRange.lowerBound)–\(RemotePairingPort.scanRange.upperBound): "
+                     + (scanned.isEmpty ? "nothing open" : "open " + scanned.map { String($0) }.joined(separator: ", ")))
+        open.append(contentsOf: scanned)
+        let lockdown = PortProbe.connect(host: host, port: 62078)
+        lines.append("TCP \(host):62078 (pairing service of older iOS): \(lockdown.text)")
+
+        lines.append("")
+        lines.append("Result: " + conclusion(vpnConnected: vpn != nil, openPorts: open, lockdown: lockdown, network: network))
+        return lines.joined(separator: "\n")
+    }
+
+    static func conclusion(vpnConnected: Bool, openPorts: [UInt16], lockdown: PortProbe.Result, network: GPSNetworkState) -> String {
+        if !vpnConnected {
+            return "LocalDevVPN is not connected, so the app cannot reach the phone's service. Open LocalDevVPN and tap Connect."
+        }
+        if !openPorts.isEmpty {
+            return "The phone's service answers on this network (port \(openPorts[0])). “Set for all apps” should connect; if it still fails, the pairing file is the likely cause."
+        }
+        if lockdown == .timedOut {
+            return "Nothing comes back through LocalDevVPN on this network. The VPN is connected but is not passing traffic; reconnect it and test again."
+        }
+        if network == .mobileDataOnly {
+            return "The VPN works, but no developer service is listening while the phone is on mobile data. iOS has switched the service off on this network; no app can connect to it until the phone is on Wi-Fi or in Airplane Mode."
+        }
+        return "The VPN works, but no developer service is listening. Check that Developer Mode is on, then restart the phone and test again."
+    }
+}
+
 /// Finds the port of the phone's Remote Pairing service, which changes between restarts.
 final class RemotePairingPortFinder {
-    static let fallbackPort: UInt16 = 49152
 
     private let queue = DispatchQueue(label: "remote-pairing-port")
     private let done = DispatchSemaphore(value: 0)
@@ -306,13 +494,14 @@ final class RemotePairingPortFinder {
     private var pickedLoopback = false
 
     /// Blocks for up to `timeout` seconds. Call it off the main thread.
-    static func find(timeout: TimeInterval = 5) -> UInt16 {
+    /// Returns nil when nothing was announced, which is normal on mobile data.
+    static func discover(timeout: TimeInterval = 5) -> UInt16? {
         let finder = RemotePairingPortFinder()
         finder.queue.async { finder.start() }
         _ = finder.done.wait(timeout: .now() + timeout)
         return finder.queue.sync {
             finder.finish()
-            return finder.port ?? fallbackPort
+            return finder.port
         }
     }
 
@@ -621,7 +810,6 @@ final class GPSSimulatorEngine {
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = in_port_t(RemotePairingPortFinder.find()).bigEndian
         guard Self.deviceAddress.withCString({ inet_pton(AF_INET, $0, &address.sin_addr) }) == 1 else {
             throw GPSSimulationError.tunnel("invalid device address")
         }
@@ -633,26 +821,35 @@ final class GPSSimulatorEngine {
         guard let pairing else { throw GPSSimulationError.pairingFile("nothing was read") }
         defer { rp_pairing_file_free(pairing) }
 
-        var newAdapter: OpaquePointer?
-        var newHandshake: OpaquePointer?
-        let tunnelError = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                tunnel_create_rppairing($0, socklen_t(MemoryLayout<sockaddr_in>.stride),
-                                        "3uToolsMobile", pairing, nil, nil,
-                                        &newAdapter, &newHandshake)
+        // Other services can be listening nearby, so each likely port is tried until one is the right service.
+        var failure = "no port to try"
+        for candidate in RemotePairingPort.candidates() {
+            address.sin_port = in_port_t(candidate.port).bigEndian
+            var newAdapter: OpaquePointer?
+            var newHandshake: OpaquePointer?
+            let tunnelError = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    tunnel_create_rppairing($0, socklen_t(MemoryLayout<sockaddr_in>.stride),
+                                            "3uToolsMobile", pairing, nil, nil,
+                                            &newAdapter, &newHandshake)
+                }
             }
+            adapter = newAdapter
+            handshake = newHandshake
+            if let tunnelError {
+                failure = "\(Self.describe(tunnelError)); port \(candidate.port), \(candidate.source)"
+                teardown()
+                continue
+            }
+            guard adapter != nil, handshake != nil else {
+                failure = "the connection opened without its handles; port \(candidate.port)"
+                teardown()
+                continue
+            }
+            RemotePairingPort.save(candidate.port)
+            return
         }
-        adapter = newAdapter
-        handshake = newHandshake
-        if let tunnelError {
-            let detail = Self.describe(tunnelError)
-            teardown()
-            throw GPSSimulationError.tunnel(detail)
-        }
-        guard adapter != nil, handshake != nil else {
-            teardown()
-            throw GPSSimulationError.tunnel("the connection opened without its handles")
-        }
+        throw GPSSimulationError.tunnel(failure)
     }
 
     private func clearSync() throws {

@@ -83,7 +83,9 @@ Tap **Stop** (or restart the phone) to return to the real location.
 Wi-Fi and mobile data:
 
 - The app has no Wi-Fi requirement of its own. The connection goes from the phone to the phone through LocalDevVPN, and searching places and downloading the developer tools work on mobile data.
-- iOS itself is reported (by the StikDebug maintainers and guides) not to accept the developer connection while mobile data is the phone's active network. It is accepted on Wi-Fi or in Airplane Mode. The app cannot change this; when a connection fails on mobile data only, it says so and suggests Wi-Fi or Airplane Mode.
+- The service's port changes at every restart. The phone announces it with Bonjour, which only works on a local network, so on mobile data nothing is announced. The app therefore also remembers the port that worked last time and looks for the service directly (a plain connection attempt to each port in the usual range on the phone's own address).
+- iOS itself is reported (by the StikDebug maintainers and guides) not to accept the developer connection while mobile data is the phone's active network. If that is the case on your phone, no app can connect until it is on Wi-Fi or in Airplane Mode. **Run connection test** in the setup screen shows which it is: it lists the network, the VPN, the announced and saved ports, and whether anything answers.
+- LocalDevVPN is a separate App Store app by another developer; this project cannot change it. Building a VPN into this app would need a Network Extension permission that Apple does not give to free Apple ID signing.
 - Loading the developer tools after a restart needs both the connection and the internet, so that one step needs Wi-Fi.
 
 Limits:
