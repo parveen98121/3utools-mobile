@@ -36,7 +36,7 @@ final class GPSSimulationViewModel {
 
     var isConnecting: Bool { state == .connecting }
 
-    /// LocalDevVPN gives the phone an address in 10.7.0.x while it is connected.
+    /// LocalDevVPN gives the phone a tunnel interface with a 10.7.x.x address while it is connected.
     func refreshStatus() {
         do {
             if try PairingFileStore.adoptFromDocuments() {
@@ -58,7 +58,7 @@ final class GPSSimulationViewModel {
         pairingDate = PairingFileStore.importedDate
         toolsDownloaded = DeveloperImageStore.isDownloaded
         network = GPSNetworkState.current
-        vpnConnected = NetworkTools.localAddresses().values.contains { $0.hasPrefix("10.7.0.") }
+        vpnConnected = VPNLoop.isConnected
     }
 
     /// Checks each step of the connection to the phone's service and keeps the findings as text.

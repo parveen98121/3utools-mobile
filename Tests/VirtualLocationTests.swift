@@ -202,31 +202,45 @@ final class RemotePairingPortTests: XCTestCase {
     }
 
     func testConclusionNamesTheStepThatFails() {
-        func conclusion(vpn: Bool = true, viaVPN: PortProbe.Result = .refused, direct: PortProbe.Result? = nil,
+        func conclusion(vpn: Bool = true, loop: String? = "10.7.0.1", service: PortProbe.Result = .refused,
                         lockdown: PortProbe.Result = .refused, secure: Bool? = nil) -> String {
-            GPSConnectionTest.conclusion(vpnConnected: vpn, port: 57043, viaVPN: viaVPN, direct: direct, lockdown: lockdown,
+            GPSConnectionTest.conclusion(vpnInterface: vpn, loopPeer: loop, port: 57043, service: service, lockdown: lockdown,
                                          secureWorked: secure, secureDetail: "bad key", network: .mobileDataOnly)
         }
-        XCTAssertTrue(conclusion(viaVPN: .open, secure: true).contains("connection works"))
-        XCTAssertTrue(conclusion(vpn: false).contains("LocalDevVPN is not connected"))
-        XCTAssertTrue(conclusion(viaVPN: .open, secure: false).contains("pairing file"))
-        XCTAssertTrue(conclusion(direct: .open, secure: false).contains("bad key"))
-        // The VPN loop works but the announced service does not accept the connection: an iOS limit.
-        XCTAssertTrue(conclusion(lockdown: .open).contains("inside iOS"))
-        // Nothing comes back at all: the stop is in the VPN, not in iOS.
-        XCTAssertTrue(conclusion(viaVPN: .timedOut, lockdown: .timedOut).contains("inside the VPN's loop"))
-        XCTAssertTrue(conclusion().contains("refuses it on every port"))
+        XCTAssertTrue(conclusion(service: .open, secure: true).contains("connection works"))
+        XCTAssertTrue(conclusion(vpn: false, loop: nil).contains("LocalDevVPN is not connected"))
+        XCTAssertTrue(conclusion(service: .open, secure: false).contains("bad key"))
+        // The app reaches its own socket through the VPN, but the service refuses: the refusal is iOS's.
+        XCTAssertTrue(conclusion().contains("refusal comes from iOS itself"))
+        // Not even the app's own socket is reachable: the stop is in the VPN, not in iOS.
+        XCTAssertTrue(conclusion(loop: nil).contains("inside LocalDevVPN"))
     }
 
-    func testVPNRouteComesFirstAndTheAnnouncedAddressIsAFallback() {
-        let direct = Data([16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
-        let announcement = RemotePairingAnnouncement(port: 57043, host: "127.0.0.1", interfaces: ["lo0"], address: direct)
-        let list = RemotePairingPort.destinations(announcement: announcement, saved: nil) { $0 == direct ? .open : .refused }
-        XCTAssertEqual(list.map(\.viaVPN), [true, false])
-        XCTAssertEqual(list.map(\.port), [57043, 57043])
+    func testRoutesGoThroughTheVPN() {
+        let announcement = RemotePairingAnnouncement(port: 57043, host: "::1%lo0", interfaces: ["lo0"], address: nil)
+        let list = RemotePairingPort.destinations(announcement: announcement, saved: nil) { _ in .refused }
+        XCTAssertEqual(list.map(\.viaVPN), [true])
+        XCTAssertEqual(list.map(\.port), [57043])
+    }
 
-        let closed = RemotePairingPort.destinations(announcement: announcement, saved: nil) { _ in .refused }
-        XCTAssertEqual(closed.map(\.viaVPN), [true])
+    func testVPNInterfaceIsRecognisedByItsTunnelAddress() {
+        // What a phone with LocalDevVPN 1.3 shows on mobile data.
+        let found = VPNLoop.interface(in: ["lo0": "127.0.0.1", "pdp_ip0": "192.0.0.2", "utun4": "10.7.1.1"])
+        XCTAssertEqual(found?.name, "utun4")
+        XCTAssertEqual(found?.address, "10.7.1.1")
+        XCTAssertNil(VPNLoop.interface(in: ["lo0": "127.0.0.1", "pdp_ip0": "10.7.3.4"]))
+    }
+
+    func testTheTunnelsOwnAddressIsNotTriedAsTheLoopAddress() {
+        XCTAssertEqual(VPNLoop.order(excluding: "10.7.1.1").first, "10.7.0.1")
+        XCTAssertFalse(VPNLoop.order(excluding: "10.7.0.2").contains("10.7.0.2"))
+    }
+
+    func testLoopCheckReportsTheFirstWorkingAddress() {
+        let check = VPNLoop.Check(attempts: [VPNLoop.Attempt(address: "10.7.0.1", result: .refused),
+                                             VPNLoop.Attempt(address: "10.7.0.0", result: .open)], listenerError: nil)
+        XCTAssertEqual(check.working, "10.7.0.0")
+        XCTAssertNil(VPNLoop.Check(attempts: [VPNLoop.Attempt(address: "10.7.0.1", result: .timedOut)], listenerError: nil).working)
     }
 
     func testReportTextMarksEachStep() {
