@@ -11,6 +11,8 @@ struct LocationView: View {
     @State private var permission = LocationPermissionManager()
     @State private var search = LocationSearchManager()
     @State private var map = MapLocationManager()
+    @State private var gps = GPSSimulationViewModel.shared
+    @State private var showGPSSetup = false
 
     @State private var latitudeText = ""
     @State private var longitudeText = ""
@@ -29,7 +31,9 @@ struct LocationView: View {
             VStack(spacing: 8) {
                 searchBar
                 if !search.results.isEmpty { resultsList }
-                if virtual.isActive {
+                if gps.isActive || gps.isConnecting {
+                    gpsBanner
+                } else if virtual.isActive {
                     activeBanner
                 } else if showNotice {
                     notice
@@ -61,6 +65,13 @@ struct LocationView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    showGPSSetup = true
+                } label: {
+                    Label("GPS setup for all apps", systemImage: "antenna.radiowaves.left.and.right")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
                     showSaved = true
                 } label: {
                     Label("History and favourites", systemImage: "clock.arrow.circlepath")
@@ -76,6 +87,9 @@ struct LocationView: View {
         .sheet(isPresented: $showLimits) {
             LocationLimitsView()
         }
+        .sheet(isPresented: $showGPSSetup) {
+            GPSSetupView()
+        }
         .alert("Virtual Location", isPresented: Binding(get: { message != nil || search.errorMessage != nil },
                                                         set: { if !$0 { message = nil; search.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -87,6 +101,7 @@ struct LocationView: View {
                 permission.requestPermission()
             }
             permission.start()
+            gps.refreshStatus()
             // Reopen on the virtual location when one was set in an earlier session.
             if map.selected == nil, let current = virtual.current {
                 map.centre(on: current.coordinate)
@@ -237,8 +252,39 @@ struct LocationView: View {
         }
     }
 
+    /// Changes the GPS location every app on the phone receives. Opens the setup when it is not done yet.
+    private func setForAllApps(_ place: SelectedPlace) async {
+        gps.refreshStatus()
+        guard gps.hasPairingFile else {
+            showGPSSetup = true
+            return
+        }
+        await gps.start(latitude: place.latitude, longitude: place.longitude)
+        if case .failed(let text) = gps.state {
+            message = text
+            gps.dismissFailure()
+        } else if gps.isActive {
+            // The app's own location follows, so the map, searches and Home screen agree.
+            virtual.set(name: place.name, address: place.address,
+                        latitude: place.latitude, longitude: place.longitude)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
+    /// Gives every app the phone's real GPS location again.
+    private func stopForAllApps() async {
+        await gps.stop()
+        if case .failed(let text) = gps.state {
+            message = text
+            gps.dismissFailure()
+        }
+    }
+
     /// Returns the app to the phone's actual location and removes the pin.
     private func restoreActualLocation() {
+        if gps.isActive {
+            Task { await stopForAllApps() }
+        }
         virtual.restore()
         map.clearSelection()
         latitudeText = ""
@@ -306,7 +352,7 @@ struct LocationView: View {
     private var notice: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "info.circle.fill").foregroundStyle(Theme.brandBlue)
-            Text("Pick a place and tap “Set virtual location”. It works entirely on this iPhone and changes the location used inside this app. Tap ? for details.")
+            Text("Pick a place, then tap “Set for all apps” to change the GPS for the whole phone (one-time setup needed), or “Set virtual location” for this app only. Tap ? for details.")
                 .font(.caption)
             Button {
                 withAnimation { showNotice = false }
@@ -341,6 +387,37 @@ struct LocationView: View {
             .padding(10)
             .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+    }
+
+    /// Shown while the GPS location for the whole phone is being changed or is changed.
+    @ViewBuilder
+    private var gpsBanner: some View {
+        HStack(spacing: 8) {
+            if gps.isConnecting {
+                ProgressView().tint(.white)
+                Text(gps.progress)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 4)
+            } else if case .active(let latitude, let longitude) = gps.state {
+                Image(systemName: "antenna.radiowaves.left.and.right").foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GPS changed for all apps")
+                        .font(.caption.weight(.bold))
+                    Text("\(Format.coordinate(latitude)), \(Format.coordinate(longitude)) · keep LocalDevVPN connected")
+                        .font(.caption2)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                Spacer(minLength: 4)
+                Button("Stop") { restoreActualLocation() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.white.opacity(0.25))
+                    .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var hintPanel: some View {
@@ -460,6 +537,16 @@ struct LocationView: View {
             .buttonStyle(GradientButtonStyle())
             .disabled(isCurrent)
             .opacity(isCurrent ? 0.6 : 1)
+
+            Button {
+                Task { await setForAllApps(selected) }
+            } label: {
+                Label(gps.hasPairingFile ? "Set for all apps (phone GPS)" : "Set for all apps (needs one-time setup)",
+                      systemImage: "antenna.radiowaves.left.and.right")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(gps.isConnecting)
 
             HStack(spacing: 8) {
                 Button {
@@ -589,17 +676,24 @@ struct LocationLimitsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("What Virtual Location does") {
-                    point("Works on the iPhone alone", "No computer, cable, pairing file or extra app is needed. Open the tab, pick a place, tap “Set virtual location”.")
+                Section("Set for all apps (phone GPS)") {
+                    point("Changes the location every app receives", "Maps, WhatsApp, games and every other app see the place you pick, until you tap Stop or restart the phone.")
+                    point("One-time setup", "It needs the free LocalDevVPN app, Developer Mode, and a pairing file. The pairing file is made once on a computer with the phone plugged in. Open the antenna button (top right) for the steps.")
+                    point("No cable after that", "Once the pairing file is imported, everything runs on the phone alone. After a restart the app loads Apple's developer tools again by itself; it only needs the internet.")
+                    point("A new pairing file is sometimes needed", "iOS discards the pairing after some iOS updates or when the phone is reset. Then the file has to be made again on a computer.")
+                    point("Be careful", "Some apps and games detect a changed location and can restrict accounts.")
+                }
+
+                Section("Set virtual location (this app only)") {
+                    point("Works with no setup", "No computer, cable, pairing file or extra app is needed. Open the tab, pick a place, tap “Set virtual location”.")
                     point("Changes this app's location", "The place you set becomes the location this app uses: the map opens there, searches look for places around it, the Home screen shows it, and distances are measured from your actual position to it.")
                     point("Remembers it", "The virtual location, your favourites and your history are stored on the phone and are still there when you reopen the app.")
                     point("Restores in one tap", "“Restore” returns the app to your actual location.")
                 }
 
-                Section("What it does not do") {
-                    point("It does not change GPS for other apps", "Maps, WhatsApp, games and every other app keep receiving the phone's real GPS position. iOS has no public feature that lets one app change the location another app receives.")
-                    point("Why", "Location on iOS comes from the system. Each app can only read it. Apple provides location simulation only as a developer testing tool that is driven from a computer running Apple's developer software, with the phone in Developer Mode.")
-                    point("What this means for you", "If you need other apps to see a different location, that needs a computer-based developer tool; this app cannot do it by itself, and it does not pretend to.")
+                Section("Why the setup cannot be skipped") {
+                    point("iOS has no public feature for this", "Location comes from the system and apps can only read it. Changing it for other apps is only possible through Apple's developer testing service, and the phone only accepts that service from a device it has been paired with over a cable once.")
+                    point("Without the setup", "“Set virtual location” still works, but only inside this app. Other apps keep receiving the real GPS position.")
                 }
 
                 Section("Permissions") {

@@ -117,3 +117,28 @@ final class LocationHistoryManagerTests: XCTestCase {
         XCTAssertEqual(recents.map(\.name), ["P4", "P3", "P2"])
     }
 }
+
+final class DeveloperImageStoreTests: XCTestCase {
+    func testCryptexIsUsedFromIOS26Point4() {
+        XCTAssertFalse(DeveloperImageStore.usesCryptex(major: 17, minor: 6))
+        XCTAssertFalse(DeveloperImageStore.usesCryptex(major: 26, minor: 3))
+        XCTAssertTrue(DeveloperImageStore.usesCryptex(major: 26, minor: 4))
+        XCTAssertTrue(DeveloperImageStore.usesCryptex(major: 27, minor: 0))
+    }
+
+    func testFileListsMatchTheImageKind() {
+        XCTAssertEqual(DeveloperImageStore.fileNames(cryptex: false),
+                       ["BuildManifest.plist", "Image.dmg", "Image.dmg.trustcache"])
+        XCTAssertEqual(DeveloperImageStore.fileNames(cryptex: true).count, 5)
+        XCTAssertTrue(DeveloperImageStore.fileNames(cryptex: true).contains("Image.dmg.root_hash"))
+    }
+
+    func testDownloadAddressesAndFoldersDifferByKind() {
+        let personalized = DeveloperImageStore.downloadURL(for: "Image.dmg", cryptex: false)
+        let cryptex = DeveloperImageStore.downloadURL(for: "Image.dmg", cryptex: true)
+        XCTAssertEqual(personalized.scheme, "https")
+        XCTAssertTrue(personalized.absoluteString.hasSuffix("Xcode_iOS_DDI_Personalized/Image.dmg"))
+        XCTAssertTrue(cryptex.absoluteString.hasSuffix("Xcode_iOS_DDI_Cryptex/Image.dmg"))
+        XCTAssertNotEqual(DeveloperImageStore.folder(cryptex: true), DeveloperImageStore.folder(cryptex: false))
+    }
+}

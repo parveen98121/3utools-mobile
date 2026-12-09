@@ -55,7 +55,7 @@ The unit tests cover the logic. These need a real phone:
 
 | Feature | Why |
 |---|---|
-| Change the GPS location other apps receive | iOS has no public feature for this. The Location tab sets a virtual location for this app only. |
+| Change the GPS location other apps receive with no setup at all | iOS has no public feature for this. The Location tab can do it after a one-time setup (see "GPS for all apps" below); without the setup it sets a virtual location for this app only. |
 | Battery health, cycle count | Not shared with apps. See Settings > Battery > Battery Health. |
 | List of all installed apps and their sizes | Not shared with apps. The Apps screen checks a fixed list of well-known apps. |
 | Clearing other apps' caches or system files | Not possible. See Settings > General > iPhone Storage. |
@@ -65,9 +65,33 @@ The unit tests cover the logic. These need a real phone:
 | The name you gave the phone | Since iOS 16 apps receive the generic name "iPhone". |
 
 
+## GPS for all apps
+
+**Set for all apps** in the Location tab changes the GPS location that every app on the phone receives. After a one-time setup it works on the phone alone, with no cable, including after a restart.
+
+One-time setup:
+
+1. Install **LocalDevVPN** from the App Store, open it and tap Connect. Keep it connected while a location is set.
+2. Make a pairing file. This is the only step that needs a computer and a cable: on the PC, with the phone plugged in, run [idevice_pair](https://github.com/jkcoxson/idevice_pair), choose **Remote pairing (RPPairing)**, click Create and save the file.
+3. Get the file onto the phone (send it to yourself and save it in the Files app, or copy it into the app's Documents folder), then in the Location tab tap the antenna button and **Import pairing file**.
+4. Developer Mode must be on. It already is if you installed the app with Sideloadly.
+
+After that: pick a place, tap **Set for all apps**. The first time, the app downloads Apple's developer tools (about 17 MB) and loads them onto the phone. They unload when the phone restarts; the app loads them again by itself the next time you set a location. Loading needs the internet because Apple signs the tools for your phone.
+
+Tap **Stop** (or restart the phone) to return to the real location.
+
+Limits:
+
+- A phone that has never been paired over a cable cannot be set up. iOS only accepts the developer service from a paired device.
+- iOS discards the pairing after some iOS updates or a reset. Then step 2 and 3 are repeated.
+- Some apps and games detect a changed location and can restrict accounts.
+- This could not be tested on a real phone from the build machine. The call sequence follows the open-source StikDebug project, which uses the same library (`Vendor/idevice`, MIT licence).
+
+The code is in `Core/Services/GPSSimulator.swift` (connection, developer tools, location) and `Features/Location/GPSSimulation.swift` (state and setup screen).
+
 ## Virtual Location
 
-The Location tab works on the iPhone alone. It needs no computer, cable, pairing file or other app.
+**Set virtual location** works on the iPhone alone with no setup. It needs no computer, cable, pairing file or other app, and applies inside this app only.
 
 What it does:
 
@@ -78,7 +102,7 @@ What it does:
 - Favourites, history and recent places are stored on the phone.
 - Directions open in Apple Maps; Copy puts the coordinates on the clipboard; + and − zoom the map.
 
-What it does not do: it does not change the GPS location that other apps receive. iOS has no public feature for that. Apple provides location simulation only as a developer testing tool driven from a computer, with the phone in Developer Mode. This app does not include or depend on that.
+What it does not do: by itself it does not change the GPS location that other apps receive. Use **Set for all apps** for that.
 
 The code is split into five managers in `Features/Location/LocationManagers.swift`:
 
